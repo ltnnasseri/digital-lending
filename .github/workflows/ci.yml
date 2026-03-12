@@ -1,0 +1,198 @@
+name: CI — Lint, Test, Build
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+
+jobs:
+  # ─── Backend ──────────────────────────────────────────────────────────────
+  backend-lint:
+    name: Backend — Lint & Type Check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt ruff mypy
+
+      - name: Ruff lint
+        run: ruff check app/
+
+      - name: Type check (mypy)
+        run: mypy app/ --ignore-missing-imports --no-strict-optional
+
+  backend-test:
+    name: Backend — Unit & Integration Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lending_user
+          POSTGRES_PASSWORD: lending_pass
+          POSTGRES_DB: lending_db_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lending_user -d lending_db_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run all tests with coverage
+        env:
+          APP_ENV: testing
+          SECRET_KEY: ci-test-secret-key-not-for-production
+          DATABASE_URL: postgresql+asyncpg://lending_user:lending_pass@localhost:5432/lending_db_test
+          DATABASE_URL_SYNC: postgresql://lending_user:lending_pass@localhost:5432/lending_db_test
+          REDIS_URL: redis://localhost:6379/0
+          OPENAI_API_KEY: ""
+          ANTHROPIC_API_KEY: ""
+        run: |
+          pytest --tb=short -q \
+            --cov=app \
+            --cov-report=term-missing \
+            --cov-report=xml:coverage.xml \
+            --cov-fail-under=80
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        if: always()
+        with:
+          files: coverage.xml
+          flags: backend
+
+  backend-docker:
+    name: Backend — Docker Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build backend image (production stage)
+        run: |
+          docker build \
+            --target production \
+            --tag lendiq-backend:ci \
+            ./backend
+
+  # ─── Frontend ────────────────────────────────────────────────────────────
+  frontend-test:
+    name: Frontend — Unit Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests (Node built-in test runner)
+        run: npm run test
+
+  frontend-build:
+    name: Frontend — TypeScript Build Check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        run: npm run build
+        env:
+          VITE_API_BASE_URL: http://localhost:8000
+
+  frontend-docker:
+    name: Frontend — Docker Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build frontend image (production stage)
+        run: |
+          docker build \
+            --target production \
+            --tag lendiq-frontend:ci \
+            ./frontend
+
+  # ─── Summary ─────────────────────────────────────────────────────────────
+  ci-complete:
+    name: CI Complete
+    needs:
+      - backend-lint
+      - backend-test
+      - backend-docker
+      - frontend-test
+      - frontend-build
+      - frontend-docker
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Check all jobs passed
+        run: |
+          if [[ "${{ needs.backend-test.result }}" != "success" ]]; then
+            echo "Backend tests FAILED"
+            exit 1
+          fi
+          if [[ "${{ needs.frontend-test.result }}" != "success" ]]; then
+            echo "Frontend tests FAILED"
+            exit 1
+          fi
+          echo "All CI checks passed!"

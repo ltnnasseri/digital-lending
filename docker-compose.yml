@@ -1,0 +1,84 @@
+services:
+  # ─── PostgreSQL ──────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: lending_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lending_user
+      POSTGRES_PASSWORD: lending_pass
+      POSTGRES_DB: lending_db
+    ports:
+      - "5433:5432"   # 5433 on host to avoid conflict with local PostgreSQL
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lending_user -d lending_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Redis ───────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: lending_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Backend (FastAPI) ───────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: development
+    container_name: lending_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://lending_user:lending_pass@db:5432/lending_db
+      DATABASE_URL_SYNC: postgresql://lending_user:lending_pass@db:5432/lending_db
+      REDIS_URL: redis://redis:6379/0
+      # Note: inside Docker, containers talk to each other on port 5432 (internal).
+      # The 5433 port mapping is only for host-to-container access.
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # ─── Frontend (Vite dev server) ──────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: development
+    container_name: lending_frontend
+    restart: unless-stopped
+    environment:
+      # Empty BASE_URL so API calls use the same origin and go through the Vite proxy.
+      # The proxy target is set in vite.config.ts (host.docker.internal:8000).
+      VITE_API_BASE_URL: ""
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    command: npm run dev -- --host 0.0.0.0
+
+volumes:
+  postgres_data:
+  redis_data:

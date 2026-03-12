@@ -1,0 +1,53 @@
+version: "3.9"
+
+# Production overrides — usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+
+services:
+  db:
+    restart: always
+    volumes:
+      - postgres_data_prod:/var/lib/postgresql/data
+
+  redis:
+    restart: always
+    volumes:
+      - redis_data_prod:/data
+
+  backend:
+    build:
+      target: production
+    restart: always
+    command: >
+      gunicorn app.main:app
+      -k uvicorn.workers.UvicornWorker
+      -w 4
+      --bind 0.0.0.0:8000
+      --access-logfile -
+      --error-logfile -
+    volumes: []     # no bind-mount in production
+
+  frontend:
+    build:
+      target: production
+    restart: always
+    command: nginx -g "daemon off;"
+    volumes: []
+
+  nginx:
+    image: nginx:alpine
+    container_name: lending_nginx
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - backend
+      - frontend
+
+volumes:
+  postgres_data_prod:
+  redis_data_prod:
